@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# mmd2pdf - Convert Markdown with Mermaid diagrams to PDF
+# https://github.com/demeymatthias/mmd2pdf
+
+set -euo pipefail
+
+VERSION="1.0.0"
+
+# --- Colors (disabled if not a terminal) ---
+if [ -t 1 ]; then
+    RED='\033[0;31m'
+    GREEN='\033[0;32m'
+    YELLOW='\033[0;33m'
+    BLUE='\033[0;34m'
+    BOLD='\033[1m'
+    DIM='\033[2m'
+    RESET='\033[0m'
+else
+    RED='' GREEN='' YELLOW='' BLUE='' BOLD='' DIM='' RESET=''
+fi
+
+# --- Helpers ---
+info()  { echo -e "${BLUE}==>${RESET} ${BOLD}$*${RESET}"; }
+ok()    { echo -e "${GREEN}==>${RESET} ${BOLD}$*${RESET}"; }
+warn()  { echo -e "${YELLOW}warning:${RESET} $*" >&2; }
+error() { echo -e "${RED}error:${RESET} $*" >&2; }
+die()   { error "$*"; exit 1; }
+
+# --- Usage ---
+usage() {
+    cat <<EOF
+${BOLD}mmd2pdf${RESET} ${DIM}v${VERSION}${RESET} — Convert Markdown with Mermaid diagrams to PDF
+
+${BOLD}USAGE${RESET}
+    mmd2pdf [OPTIONS] <input.md> [output.pdf]
+    cat file.md | mmd2pdf -o output.pdf
+
+${BOLD}OPTIONS${RESET}
+    -o, --output <file>     Output PDF file (default: <input>.pdf)
+    -t, --theme <name>      Mermaid theme: default, dark, forest, neutral
+    -s, --scale <n>         Diagram scale factor (default: 2)
+        --open              Open PDF after generation
+        --check-deps        Check if all dependencies are installed
+    -h, --help              Show this help
+    -v, --version           Show version
+
+${BOLD}EXAMPLES${RESET}
+    mmd2pdf README.md                        # Creates README.pdf
+    mmd2pdf README.md docs/output.pdf        # Specify output path
+    mmd2pdf -t dark -s 3 design.md           # Dark theme, 3x scale
+    mmd2pdf --open report.md                 # Convert and open
+    cat notes.md | mmd2pdf -o notes.pdf      # From stdin
+
+${BOLD}DEPENDENCIES${RESET}
+    pandoc          Document converter       ${DIM}brew install pandoc${RESET}
+    wkhtmltopdf     HTML-to-PDF engine       ${DIM}brew install wkhtmltopdf${RESET}
+    mmdc            Mermaid CLI renderer      ${DIM}npm install -g @mermaid-js/mermaid-cli${RESET}
+
+    Run ${BOLD}mmd2pdf --check-deps${RESET} to verify your setup.
+EOF
+}
+
+# --- Dependency check ---
+check_deps() {
+    local all_ok=true
+
+    echo -e "${BOLD}Checking dependencies...${RESET}"
+    echo
+
+    check_one() {
+        local cmd="$1" desc="$2" install="$3"
+        if command -v "$cmd" &>/dev/null; then
+            local ver
+            case "$cmd" in
+                pandoc)       ver=$(pandoc --version | head -1 | awk '{print $2}') ;;
+                wkhtmltopdf)  ver=$(wkhtmltopdf --version 2>&1 | grep -oE '[0-9]+\.[0-9]+[^ ]*' | head -1) ;;
+                mmdc)         ver=$(mmdc --version 2>/dev/null || echo "?") ;;
+            esac
+            printf "  ${GREEN}%-16s${RESET} %-30s %s\n" "$cmd" "$desc" "${DIM}v${ver}${RESET}"
+        else
+            printf "  ${RED}%-16s${RESET} %-30s %s\n" "$cmd (missing)" "$desc" "${YELLOW}${install}${RESET}"
+            all_ok=false
+        fi
+    }
+
+    check_one "pandoc"       "Document converter"      "brew install pandoc"
+    check_one "wkhtmltopdf"  "HTML-to-PDF engine"      "brew install wkhtmltopdf"
+    check_one "mmdc"         "Mermaid diagram renderer" "npm i -g @mermaid-js/mermaid-cli"
+
+    echo
+    if $all_ok; then
+        ok "All dependencies installed"
+        return 0
+    else
+        error "Missing dependencies — install them with the commands shown above"
+        return 1
+    fi
+}
+
+require_deps() {
+    local missing=()
+    command -v pandoc       &>/dev/null || missing+=("pandoc (brew install pandoc)")
+    command -v wkhtmltopdf  &>/dev/null || missing+=("wkhtmltopdf (brew install wkhtmltopdf)")
+    command -v mmdc         &>/dev/null || missing+=("mmdc (npm i -g @mermaid-js/mermaid-cli)")
+
+    if [ ${#missing[@]} -gt 0 ]; then
+        error "Missing required dependencies:"
+        for m in "${missing[@]}"; do
+            echo "  - $m"
+        done
+        echo
+        echo "Run 'mmd2pdf --check-deps' for details."
+        exit 1
+    fi
+}
+
+# --- Parse args ---
+INPUT=""
+OUTPUT=""
+THEME="default"
+SCALE="2"
+OPEN_AFTER=false
+FROM_STDIN=false
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)       usage; exit 0 ;;
+        -v|--version)    echo "mmd2pdf v${VERSION}"; exit 0 ;;
+        --check-deps)    check_deps; exit $? ;;
+        -o|--output)     OUTPUT="$2"; shift 2 ;;
+        -t|--theme)      THEME="$2"; shift 2 ;;
+        -s|--scale)      SCALE="$2"; shift 2 ;;
+        --open)          OPEN_AFTER=true; shift ;;
+        --)              shift; break ;;
+        -*)              die "Unknown option: $1 (see mmd2pdf --help)" ;;
+        *)
+            if [ -z "$INPUT" ]; then
+                INPUT="$1"
+            elif [ -z "$OUTPUT" ]; then
+                OUTPUT="$1"
+            else
+                die "Unexpected argument: $1"
+            fi
+            shift
+            ;;
+    esac
+done
+
+# Handle remaining positional args after --
+for arg in "$@"; do
+    if [ -z "$INPUT" ]; then
+        INPUT="$arg"
+    elif [ -z "$OUTPUT" ]; then
+        OUTPUT="$arg"
+    fi
+done
+
+# Handle stdin
+if [ -z "$INPUT" ]; then
+    if [ -t 0 ]; then
+        error "No input file specified"
+        echo
+        usage
+        exit 1
+    fi
+    FROM_STDIN=true
+    INPUT=$(mktemp /tmp/mmd2pdf-stdin.XXXXXX.md)
+    cat > "$INPUT"
+    trap "rm -f '$INPUT'" EXIT
+fi
+
+# Validate input
+if ! $FROM_STDIN && [ ! -f "$INPUT" ]; then
+    die "File not found: $INPUT"
+fi
+
+# Default output name
+if [ -z "$OUTPUT" ]; then
+    if $FROM_STDIN; then
+        OUTPUT="output.pdf"
+    else
+        OUTPUT="${INPUT%.md}.pdf"
+    fi
+fi
+
+# Check dependencies
+require_deps
+
+# --- Main conversion ---
+WORK_DIR=$(mktemp -d)
+if $FROM_STDIN; then
+    trap "rm -rf '$WORK_DIR' '$INPUT'" EXIT
+else
+    trap "rm -rf '$WORK_DIR'" EXIT
+fi
+
+# Resolve output to absolute path
+case "$OUTPUT" in
+    /*) ABS_OUTPUT="$OUTPUT" ;;
+    *)  ABS_OUTPUT="$(pwd)/$OUTPUT" ;;
+esac
+
+# Step 1: Extract and render mermaid blocks
+COUNTER=0
+IN_MERMAID=false
+MERMAID_CONTENT=""
+
+info "Scanning for Mermaid diagrams..."
+
+while IFS= read -r line; do
+    if [[ "$line" =~ ^\`\`\`mermaid ]]; then
+        IN_MERMAID=true
+        MERMAID_CONTENT=""
+        continue
+    fi
+
+    if $IN_MERMAID && [[ "$line" =~ ^\`\`\` ]]; then
+        IN_MERMAID=false
+        COUNTER=$((COUNTER + 1))
+        MMD_FILE="$WORK_DIR/diagram-${COUNTER}.mmd"
+        PNG_FILE="$WORK_DIR/diagram-${COUNTER}.png"
+
+        echo "$MERMAID_CONTENT" > "$MMD_FILE"
+        echo -e "  ${DIM}Rendering diagram ${COUNTER}...${RESET}"
+        if ! mmdc -i "$MMD_FILE" -o "$PNG_FILE" -b white -s "$SCALE" -t "$THEME" 2>/dev/null; then
+            warn "Failed to render diagram ${COUNTER} — it will be omitted"
+        fi
+        continue
+    fi
+
+    if $IN_MERMAID; then
+        MERMAID_CONTENT="${MERMAID_CONTENT}${line}
+"
+    fi
+done < "$INPUT"
+
+if [ "$COUNTER" -eq 0 ]; then
+    echo -e "  ${DIM}No Mermaid diagrams found${RESET}"
+else
+    ok "Rendered ${COUNTER} diagram(s)"
+fi
+
+# Step 2: Replace mermaid code blocks with image references
+COUNTER=0
+IN_MERMAID=false
+OUTPUT_MD="$WORK_DIR/processed.md"
+> "$OUTPUT_MD"
+
+while IFS= read -r line; do
+    if [[ "$line" =~ ^\`\`\`mermaid ]]; then
+        IN_MERMAID=true
+        COUNTER=$((COUNTER + 1))
+        echo "![Diagram ${COUNTER}](diagram-${COUNTER}.png)" >> "$OUTPUT_MD"
+        continue
+    fi
+
+    if $IN_MERMAID && [[ "$line" =~ ^\`\`\` ]]; then
+        IN_MERMAID=false
+        continue
+    fi
+
+    if ! $IN_MERMAID; then
+        echo "$line" >> "$OUTPUT_MD"
+    fi
+done < "$INPUT"
+
+# Step 3: Convert to PDF
+info "Generating PDF..."
+cd "$WORK_DIR"
+if ! pandoc processed.md -o "$ABS_OUTPUT" -t html5 --pdf-engine=wkhtmltopdf --embed-resources --standalone 2>&1; then
+    die "PDF generation failed"
+fi
+
+ok "Created: ${OUTPUT}"
+
+# Open if requested
+if $OPEN_AFTER; then
+    if command -v open &>/dev/null; then
+        open "$ABS_OUTPUT"
+    elif command -v xdg-open &>/dev/null; then
+        xdg-open "$ABS_OUTPUT"
+    else
+        warn "Cannot open PDF — no 'open' or 'xdg-open' command found"
+    fi
+fi
