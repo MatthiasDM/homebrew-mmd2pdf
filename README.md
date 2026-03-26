@@ -9,14 +9,14 @@ Renders `\`\`\`mermaid` code blocks as images and produces a clean PDF using pan
 ### Homebrew (recommended)
 
 ```bash
-brew tap demeymatthias/mmd2pdf
+brew tap MatthiasDM/mmd2pdf
 brew install mmd2pdf
 ```
 
 ### Manual
 
 ```bash
-git clone https://github.com/demeymatthias/mmd2pdf.git
+git clone https://github.com/MatthiasDM/mmd2pdf.git
 cd mmd2pdf
 make install
 ```
