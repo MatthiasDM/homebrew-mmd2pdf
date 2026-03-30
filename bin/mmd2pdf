@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # mmd2pdf - Convert Markdown with Mermaid diagrams to PDF
-# https://github.com/demeymatthias/mmd2pdf
+# https://github.com/matthiasdm/homebrew-mmd2pdf
 
 set -euo pipefail
 

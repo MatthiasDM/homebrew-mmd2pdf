@@ -1,7 +1,7 @@
 class Mmd2pdf < Formula
   desc "Convert Markdown with Mermaid diagrams to PDF"
-  homepage "https://github.com/demeymatthias/mmd2pdf"
-  url "https://github.com/demeymatthias/mmd2pdf/archive/refs/tags/v1.0.0.tar.gz"
+  homepage "https://github.com/matthiasdm/homebrew-mmd2pdf"
+  url "https://github.com/matthiasdm/homebrew-mmd2pdf/archive/refs/tags/v1.0.0.tar.gz"
   # sha256 "UPDATE_WITH_ACTUAL_SHA256"
   license "MIT"
 
